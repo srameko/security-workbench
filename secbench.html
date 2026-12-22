@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>SecBench</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" integrity="sha512-8Q6Y9XnTbOE+JNvjBQwJ2H8S+UV4uA6hiRykhdtIyDYZ2TprdNmWOUaKdGzOhyr4dCyk287OejbPvwl7lrfqrQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" integrity="sha512-MOCpqoRoisCTwJ8vQQiciZv0qcpROCidek3GTFS6KTk2+y7munJIlKCVkFCYY+p3ErYFXCjmFjnfTTRSC1OHWQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js" integrity="sha512-BfcEFQ1SddlO+7JRhcagE5aEc/jc+KUtCsMGjzwkM4WHPgdHmGaYQPmW9snfgfU73cGW7+9sjdk70YErPPVi0w==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js" integrity="sha512-M7nHCiNUOwFt6Us3r8alutZLm9qMt4s9951uo8jqO4UwJ1hziseL6O3ndFyigx6+LREfZqnhHxYjKRJ8ZQ69DQ==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   html,body,#root{height:100%}
@@ -91,12 +91,12 @@ const DEFAULT_META = {title:"",analyst:"",date:new Date().toISOString().slice(0,
 
 const DEFAULT_API = {
   provider:"anthropic",
-  anthropicKey:"", anthropicModel:"claude-sonnet-4-20250514",
+  anthropicKey:"", anthropicModel:"claude-sonnet-5-6",
   openaiKey:"",    openaiModel:"gpt-4o",
   customUrl:"http://localhost", customPort:"11434", customModel:"gemma2:27b", customKey:"",
 };
 
-const ANTHROPIC_MODELS = ["claude-sonnet-4-20250514","claude-opus-4-5","claude-haiku-4-5-20251001"];
+const ANTHROPIC_MODELS = ["claude-sonnet-5-6","claude-opus-5-6","claude-haiku-5-5"];
 const OPENAI_MODELS    = ["gpt-4o","gpt-4o-mini","gpt-4-turbo","gpt-3.5-turbo"];
 
 const SAMPLE = `On 2024-03-15 at 02:34 UTC, host DESKTOP-7K2MNP (192.168.1.45) was compromised.
@@ -145,7 +145,7 @@ async function callAI({ apiCfg, system, prompt }) {
         "anthropic-version":"2023-06-01",
         "anthropic-dangerous-direct-browser-access":"true",
       },
-      body: JSON.stringify({model:apiCfg.anthropicModel, max_tokens:2000, system, messages:[{role:"user",content:prompt}]}),
+      body: JSON.stringify({model:apiCfg.anthropicModel, max_tokens:16000, system, messages:[{role:"user",content:prompt}]}),
     });
     if (!r.ok) { const e=await r.json().catch(()=>({error:{message:r.statusText}})); throw new Error(e.error?.message||`Anthropic ${r.status}`); }
     const d = await r.json();
@@ -177,6 +177,36 @@ async function callAI({ apiCfg, system, prompt }) {
     return d.choices[0].message.content;
   }
 }
+
+// ─── Untrusted input ──────────────────────────────────────────────────────────
+// Session files come from other people: escape for HTML and keep only expected shapes.
+const escapeHtml = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const str = v => (typeof v === "string" ? v : "");
+// graph ids come from a model and may be numbers
+const idStr = v => (typeof v === "number" ? String(v) : str(v));
+const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
+function cleanMeta(raw) {
+  const m = {...DEFAULT_META};
+  if (!isObj(raw)) return m;
+  for (const k of Object.keys(DEFAULT_META)) if (typeof raw[k] === "string") m[k] = raw[k];
+  if (!Object.hasOwn(TLP, m.tlp)) m.tlp = DEFAULT_META.tlp;
+  if (!Object.hasOwn(PAP, m.pap)) m.pap = DEFAULT_META.pap;
+  return m;
+}
+
+function cleanGraph(raw) {
+  if (!isObj(raw) || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return null;
+  return {
+    nodes: raw.nodes.filter(isObj).map(n => ({id:idStr(n.id), label:str(n.label), type:str(n.type)||"unknown", details:str(n.details)})),
+    edges: raw.edges.filter(isObj).map(e => ({source:idStr(e.source), target:idStr(e.target), label:str(e.label)})),
+  };
+}
+
+const cleanNotes = raw => (Array.isArray(raw) ? raw : []).filter(isObj).map(n => ({
+  title:str(n.title), body:str(n.body),
+  ts:typeof n.ts === "number" ? n.ts : undefined, id:typeof n.id === "number" ? n.id : undefined,
+}));
 
 // ─── Markdown → HTML (PDF export) ─────────────────────────────────────────────
 function mdToHtml(md) {
@@ -496,14 +526,19 @@ function IoCView({ iocText, setIocText }) {
 function SecBench() {
   const [view, setView]              = useState("report");
   const [showSettings, setShowSettings] = useState(false);
-  const [apiCfg, setApiCfgState]     = useState(() => ({...DEFAULT_API, ...LS.get("sb-api",{})}));
+  const [apiCfg, setApiCfgState]     = useState(() => {
+    const cfg = {...DEFAULT_API, ...LS.get("sb-api",{})};
+    // a saved model that is no longer offered falls back to the default
+    if (!ANTHROPIC_MODELS.includes(cfg.anthropicModel)) cfg.anthropicModel = DEFAULT_API.anthropicModel;
+    return cfg;
+  });
   const [reportText, setReportText]  = useState(() => LS.get("sb-report", SAMPLE));
   const [graphData, setGraphData]    = useState(() => LS.get("sb-graph", null));
   const [notesList, setNotesList]    = useState(() => LS.get("sb-notes", []));
   const [curNote, setCurNote]        = useState({title:"",body:""});
   const [editIdx, setEditIdx]        = useState(null);
   const [generated, setGenerated]    = useState(() => LS.get("sb-generated", ""));
-  const [meta, setMeta]              = useState(() => ({...DEFAULT_META,...LS.get("sb-meta",{})}));
+  const [meta, setMeta]              = useState(() => cleanMeta(LS.get("sb-meta",{})));
   const [iocText, setIocTextState]   = useState(() => LS.get("sb-iocs", ""));
   const [loading, setLoading]        = useState(false);
   const [loadMsg, setLoadMsg]        = useState("");
@@ -602,8 +637,10 @@ function SecBench() {
   const exportPDF = () => {
     if (!generated) return;
     const t=TLP[meta.tlp]||TLP.AMBER, p=PAP[meta.pap]||PAP.AMBER, cc=t.border;
+    const m = Object.fromEntries(["title","analyst","date","time"].map(k=>[k, escapeHtml(meta[k])]));
     const win = window.open("","_blank","width=860,height=700");
-    win.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${meta.title||"IR Report"}</title>
+    if (!win) { showToast("Allow pop-ups to export PDF","err"); return; }
+    win.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${m.title||"IR Report"}</title>
 <style>
   @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&display=swap');
   *{box-sizing:border-box;margin:0;padding:0}
@@ -636,14 +673,14 @@ function SecBench() {
     <span class="badge" style="background:${cc};color:#fff">${t.label}</span>
     <span class="badge" style="background:${p.border};color:#fff">${p.label}</span>
   </div>
-  <h1>${meta.title||"Security Incident Report"}</h1>
+  <h1>${m.title||"Security Incident Report"}</h1>
   <div class="meta-grid">
-    <span class="mk">Analyst</span><span class="mv">${meta.analyst||"—"}</span>
-    <span class="mk">Date</span><span class="mv">${meta.date} ${meta.time}</span>
+    <span class="mk">Analyst</span><span class="mv">${m.analyst||"—"}</span>
+    <span class="mk">Date</span><span class="mv">${m.date} ${m.time}</span>
   </div>
 </div>
 ${mdToHtml(generated)}
-<div class="footer"><span>SecBench · ${meta.analyst||"SecBench"}</span><span>${t.label} · ${p.label} · ${meta.date} ${meta.time}</span></div>
+<div class="footer"><span>SecBench · ${m.analyst||"SecBench"}</span><span>${t.label} · ${p.label} · ${m.date} ${m.time}</span></div>
 </div></body></html>`);
     win.document.close();
     showToast("PDF window opened — Ctrl+P");
@@ -664,12 +701,12 @@ ${mdToHtml(generated)}
     r.onload = ev => {
       try {
         const s = JSON.parse(ev.target.result);
-        if (s.meta)             { setMeta({...DEFAULT_META,...s.meta}); LS.set("sb-meta",{...DEFAULT_META,...s.meta}); }
-        if (s.reportText!=null) setReportText(s.reportText);
-        if (s.graphData)        setGraphData(s.graphData);
-        if (s.notesList)        saveNotes(s.notesList);
-        if (s.generated)        setGenerated(s.generated);
-        if (s.iocText!=null)    setIocText(s.iocText);
+        if (s.meta)             { const m=cleanMeta(s.meta); setMeta(m); LS.set("sb-meta",m); }
+        if (s.reportText!=null) setReportText(str(s.reportText));
+        if (s.graphData)        setGraphData(cleanGraph(s.graphData));
+        if (s.notesList)        saveNotes(cleanNotes(s.notesList));
+        if (s.generated)        setGenerated(str(s.generated));
+        if (s.iocText!=null)    setIocText(str(s.iocText));
         setView("report"); showToast(`Loaded: ${file.name}`);
       } catch { showToast("Error: invalid file","err"); }
     };
